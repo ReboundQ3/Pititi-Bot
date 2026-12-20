@@ -39,9 +39,18 @@ public class TicketService
                 ThreadId INTEGER PRIMARY KEY,
                 GuildId INTEGER NOT NULL,
                 PlayerId INTEGER NOT NULL,
-                CreatedAt TEXT NOT NULL
+                CreatedAt TEXT NOT NULL,
+                ClosedAt TEXT
             )";
         command.ExecuteNonQuery();
+
+        // Databases created before open-ticket tracking have no ClosedAt column yet.
+        command.CommandText = "SELECT COUNT(*) FROM pragma_table_info('Tickets') WHERE name = 'ClosedAt'";
+        if (Convert.ToInt32(command.ExecuteScalar()) == 0)
+        {
+            command.CommandText = "ALTER TABLE Tickets ADD COLUMN ClosedAt TEXT";
+            command.ExecuteNonQuery();
+        }
     }
 
     private SqliteConnection Open()
@@ -130,6 +139,32 @@ public class TicketService
         return command.ExecuteScalar() is long id ? (ulong)id : null;
     }
 
+    public void MarkClosed(ulong threadId)
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "UPDATE Tickets SET ClosedAt = $closedAt WHERE ThreadId = $threadId AND ClosedAt IS NULL";
+        command.Parameters.AddWithValue("$threadId", (long)threadId);
+        command.Parameters.AddWithValue("$closedAt", DateTimeOffset.UtcNow.ToString("o"));
+        command.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<OpenTicket> GetOpenTickets(ulong guildId)
+    {
+        var tickets = new List<OpenTicket>();
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = @"
+            SELECT ThreadId, PlayerId, CreatedAt FROM Tickets
+            WHERE GuildId = $guildId AND ClosedAt IS NULL
+            ORDER BY CreatedAt, rowid";
+        command.Parameters.AddWithValue("$guildId", (long)guildId);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            tickets.Add(new OpenTicket((ulong)reader.GetInt64(0), (ulong)reader.GetInt64(1), DateTimeOffset.Parse(reader.GetString(2))));
+        return tickets;
+    }
+
     private static string Cut(string name)
     {
         if (name.Length <= MaxThreadNameLength) return name;
@@ -149,3 +184,5 @@ public class TicketService
     public static bool CanClose(ulong userId, ulong ownerId, IEnumerable<ulong> userRoleIds, IEnumerable<ulong> ticketRoleIds) =>
         userId == ownerId || IsStaff(userRoleIds, ticketRoleIds);
 }
+
+public record OpenTicket(ulong ThreadId, ulong PlayerId, DateTimeOffset CreatedAt);

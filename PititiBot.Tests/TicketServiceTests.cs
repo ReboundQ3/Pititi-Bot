@@ -170,4 +170,64 @@ public class TicketServiceTests : IDisposable
 
     [Fact]
     public void IsStaff_NoTicketRolesConfigured_False() => Assert.False(TicketService.IsStaff([RoleGm], []));
+
+    [Fact]
+    public void GetOpenTickets_ExcludesClosedAndOtherGuilds()
+    {
+        _svc.RegisterTicket(GuildA, 500, 42);
+        _svc.RegisterTicket(GuildA, 501, 43);
+        _svc.RegisterTicket(GuildB, 502, 44);
+        _svc.MarkClosed(501);
+
+        var open = _svc.GetOpenTickets(GuildA);
+
+        Assert.Single(open);
+        Assert.Equal(500UL, open[0].ThreadId);
+        Assert.Equal(42UL, open[0].PlayerId);
+    }
+
+    [Fact]
+    public void GetOpenTickets_OldestFirst()
+    {
+        _svc.RegisterTicket(GuildA, 600, 1);
+        Thread.Sleep(5);
+        _svc.RegisterTicket(GuildA, 601, 2);
+
+        Assert.Equal(new[] { 600UL, 601UL }, _svc.GetOpenTickets(GuildA).Select(t => t.ThreadId));
+    }
+
+    [Fact]
+    public void MarkClosed_UnknownThread_DoesNothing()
+    {
+        _svc.MarkClosed(999);
+        Assert.Empty(_svc.GetOpenTickets(GuildA));
+    }
+
+    [Fact]
+    public void ExistingDatabaseWithoutClosedAt_IsMigrated()
+    {
+        var legacyPath = Path.Combine(Path.GetTempPath(), $"tickets-legacy-{Guid.NewGuid()}.db");
+        try
+        {
+            using (var connection = new SqliteConnection($"Data Source={legacyPath}"))
+            {
+                connection.Open();
+                var command = connection.CreateCommand();
+                command.CommandText = @"
+                    CREATE TABLE Tickets (ThreadId INTEGER PRIMARY KEY, GuildId INTEGER NOT NULL, PlayerId INTEGER NOT NULL, CreatedAt TEXT NOT NULL);
+                    INSERT INTO Tickets VALUES (700, 1, 42, '2026-12-01T00:00:00+00:00');";
+                command.ExecuteNonQuery();
+            }
+
+            var svc = new TicketService(legacyPath);
+            Assert.Single(svc.GetOpenTickets(GuildA));
+            svc.MarkClosed(700);
+            Assert.Empty(svc.GetOpenTickets(GuildA));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            File.Delete(legacyPath);
+        }
+    }
 }

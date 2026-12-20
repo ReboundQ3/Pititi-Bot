@@ -187,6 +187,7 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
                 p.Name = TicketService.BuildClosedName(thread.Name);
                 p.Locked = true;
             });
+            _tickets.MarkClosed(thread.Id);
             await FollowupAsync($"Ticket closed by {user.Mention}.", allowedMentions: AllowedMentions.None);
             await thread.ModifyAsync(p => p.Archived = true);
         }
@@ -325,6 +326,45 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
             }
 
             await RespondAsync($"Panel posted in {channel.Mention}.", ephemeral: true, allowedMentions: AllowedMentions.None);
+        }
+
+        [SlashCommand("open", "List the tickets that are still open")]
+        public async Task OpenTicketsCommand()
+        {
+            await DeferAsync(ephemeral: true);
+
+            var lines = new List<string>();
+            foreach (var ticket in _tickets.GetOpenTickets(Context.Guild.Id))
+            {
+                // Tickets closed before close-tracking existed, or deleted by hand, are recorded on the fly.
+                var thread = Context.Guild.GetThreadChannel(ticket.ThreadId) as IThreadChannel
+                    ?? await Context.Client.Rest.GetChannelAsync(ticket.ThreadId) as IThreadChannel;
+                if (thread is null || thread.IsLocked)
+                {
+                    _tickets.MarkClosed(ticket.ThreadId);
+                    continue;
+                }
+
+                lines.Add($"<#{ticket.ThreadId}> by <@{ticket.PlayerId}>, opened <t:{ticket.CreatedAt.ToUnixTimeSeconds()}:R>");
+            }
+
+            if (lines.Count == 0)
+            {
+                await FollowupAsync("No open tickets. Pititi is of bored!!", ephemeral: true);
+                return;
+            }
+
+            // An embed description holds 4096 characters; about 40 lines fit comfortably.
+            const int maxLines = 40;
+            var text = string.Join("\n", lines.Take(maxLines));
+            if (lines.Count > maxLines)
+                text += $"\n...and {lines.Count - maxLines} more.";
+
+            var embed = new EmbedBuilder()
+                .WithTitle($"Open tickets ({lines.Count})")
+                .WithDescription(text)
+                .WithColor(Color.Gold);
+            await FollowupAsync(embed: embed.Build(), ephemeral: true, allowedMentions: AllowedMentions.None);
         }
 
         [SlashCommand("add-role", "Add a role whose members can be picked for tickets")]
