@@ -71,7 +71,10 @@ BotConfig.GitHubService = new PititiBot.Services.GitHubService(githubToken ?? ""
 var discordConfig = new DiscordSocketConfig
 {
     DefaultRetryMode = RetryMode.AlwaysRetry,
-    GatewayIntents = GatewayIntents.Guilds | GatewayIntents.GuildMessages | GatewayIntents.MessageContent
+    // GuildMembers is privileged: enable "Server Members Intent" in the Developer Portal or the bot can't connect.
+    // Needed so the ticket panel can list only the members who hold a ticket role.
+    GatewayIntents = GatewayIntents.Guilds | GatewayIntents.GuildMessages | GatewayIntents.MessageContent | GatewayIntents.GuildMembers,
+    AlwaysDownloadUsers = true
 };
 
 // Setup Dependency Injection

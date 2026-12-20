@@ -29,29 +29,44 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
             return;
         }
 
-        var picker = new ComponentBuilder()
-            .WithSelectMenu(new SelectMenuBuilder()
-                .WithCustomId("ticket_pick")
-                .WithType(ComponentType.UserSelect)
-                .WithPlaceholder("Pick a GM or Loremaster")
-                .WithMinValues(1)
-                .WithMaxValues(1));
+        var ticketRoles = _tickets.GetRoles(Context.Guild.Id);
+        // shortcut: Discord allows 25 options per select menu; past 25 staff, players use /ticket staff:@user instead.
+        var staff = Context.Guild.Users
+            .Where(u => !u.IsBot && TicketService.IsStaff(u.Roles.Select(r => r.Id), ticketRoles))
+            .OrderBy(u => u.DisplayName)
+            .Take(25)
+            .ToList();
 
-        await RespondAsync("WHO YOU WANT TALKSIES WITH?? PICKINGS a GM or Loremaster, Pititi bringsies!!",
-            components: picker.Build(), ephemeral: true);
-    }
-
-    [ComponentInteraction("ticket_pick")]
-    public async Task PickStaff(IUser[] picked)
-    {
-        var staff = picked.FirstOrDefault() as IGuildUser
-            ?? (picked.Length > 0 ? await ((IGuild)Context.Guild).GetUserAsync(picked[0].Id) : null);
-        if (staff is null)
+        if (staff.Count == 0)
         {
-            await RespondAsync("That person isn't on this server.", ephemeral: true);
+            await RespondAsync("PITITI NO FIND ANY GM OR LOREMASTER!! Is of lonely... Ask an admin to check the ticket roles.", ephemeral: true);
             return;
         }
 
+        var menu = new SelectMenuBuilder()
+            .WithCustomId("ticket_pick")
+            .WithPlaceholder("Pick a GM or Loremaster");
+        foreach (var user in staff)
+        {
+            var roleName = user.Roles.Where(r => ticketRoles.Contains(r.Id)).OrderByDescending(r => r.Position).First().Name;
+            menu.AddOption(user.DisplayName, user.Id.ToString(), roleName);
+        }
+
+        await RespondAsync("WHO YOU WANT TALKSIES WITH?? Pick a GM or Loremaster, Pititi bring them!!",
+            components: new ComponentBuilder().WithSelectMenu(menu).Build(), ephemeral: true);
+    }
+
+    [ComponentInteraction("ticket_pick")]
+    public async Task PickStaff(string[] picked)
+    {
+        if (picked.Length == 0 || !ulong.TryParse(picked[0], out var staffId) ||
+            await ((IGuild)Context.Guild).GetUserAsync(staffId) is not IGuildUser staff)
+        {
+            await RespondAsync("That person isn't on this server anymore.", ephemeral: true);
+            return;
+        }
+
+        // StartTicketAsync re-checks the role, in case it changed since the menu was shown.
         await StartTicketAsync(staff);
     }
 
