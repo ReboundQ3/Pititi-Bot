@@ -16,7 +16,46 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
 
     [SlashCommand("ticket", "Open a ticket with a GM or Loremaster")]
     [CommandContextType(InteractionContextType.Guild)]
-    public async Task TicketCommand([Summary("staff", "The GM or Loremaster you want to talk to")] IGuildUser staff)
+    public Task TicketCommand([Summary("staff", "The GM or Loremaster you want to talk to")] IGuildUser staff) =>
+        StartTicketAsync(staff);
+
+    // "Open a ticket" button on the panel: ask who the player wants, then show the same modal as /ticket.
+    [ComponentInteraction("ticket_open")]
+    public async Task OpenButton()
+    {
+        if (!_tickets.IsConfigured(Context.Guild.Id))
+        {
+            await RespondAsync("Tickets aren't set up on this server yet.", ephemeral: true);
+            return;
+        }
+
+        var picker = new ComponentBuilder()
+            .WithSelectMenu(new SelectMenuBuilder()
+                .WithCustomId("ticket_pick")
+                .WithType(ComponentType.UserSelect)
+                .WithPlaceholder("Pick a GM or Loremaster")
+                .WithMinValues(1)
+                .WithMaxValues(1));
+
+        await RespondAsync("WHO YOU WANT TALKSIES WITH?? PICKINGS a GM or Loremaster, Pititi bringsies!!",
+            components: picker.Build(), ephemeral: true);
+    }
+
+    [ComponentInteraction("ticket_pick")]
+    public async Task PickStaff(IUser[] picked)
+    {
+        var staff = picked.FirstOrDefault() as IGuildUser
+            ?? (picked.Length > 0 ? await ((IGuild)Context.Guild).GetUserAsync(picked[0].Id) : null);
+        if (staff is null)
+        {
+            await RespondAsync("That person isn't on this server.", ephemeral: true);
+            return;
+        }
+
+        await StartTicketAsync(staff);
+    }
+
+    private async Task StartTicketAsync(IGuildUser staff)
     {
         if (!_tickets.IsConfigured(Context.Guild.Id))
         {
@@ -82,7 +121,10 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
             _tickets.RegisterTicket(guild.Id, thread.Id, player.Id);
             await thread.AddUserAsync(player);
             await thread.AddUserAsync(staff);
-            await thread.SendMessageAsync($"{player.Mention} {staff.Mention}", embed: embed.Build(), allowedMentions: allowed);
+            var closeButton = new ComponentBuilder()
+                .WithButton("Close ticket", "ticket_close", ButtonStyle.Danger);
+            await thread.SendMessageAsync($"{player.Mention} {staff.Mention}", embed: embed.Build(),
+                allowedMentions: allowed, components: closeButton.Build());
         }
         catch (Exception ex) when (ex is Discord.Net.HttpException or Microsoft.Data.Sqlite.SqliteException)
         {
@@ -96,7 +138,12 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
 
     [SlashCommand("ticket-close", "Close this ticket. The thread is kept as history")]
     [CommandContextType(InteractionContextType.Guild)]
-    public async Task TicketCloseCommand()
+    public Task TicketCloseCommand() => CloseTicketAsync();
+
+    [ComponentInteraction("ticket_close")]
+    public Task CloseButton() => CloseTicketAsync();
+
+    private async Task CloseTicketAsync()
     {
         if (Context.Channel is not IThreadChannel thread || _tickets.GetTicketOwner(thread.Id) is not ulong ownerId)
         {
@@ -229,6 +276,40 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
 
             await RespondAsync($"Tickets will open in {channel.Mention}. I've set its permissions so players only see their own tickets.",
                 ephemeral: true, allowedMentions: AllowedMentions.None);
+        }
+
+        [SlashCommand("panel", "Post the \"open a ticket\" button in the ticket channel")]
+        public async Task PanelCommand()
+        {
+            if (_tickets.GetChannel(Context.Guild.Id) is not ulong channelId ||
+                Context.Guild.GetTextChannel(channelId) is not SocketTextChannel channel)
+            {
+                await RespondAsync("Set the ticket channel first with /ticket-admin channel.", ephemeral: true);
+                return;
+            }
+
+            var embed = new EmbedBuilder()
+                .WithTitle("PITITI TICKET BOXSIES!!")
+                .WithDescription(
+                    "You has story idea?? You want do big adventure with GM or Loremaster?? " +
+                    "Press button, pick who you want talksies with, tell Pititi what you want!!\n\n" +
+                    "Pititi make secret thread just for you and them. Nobody else peeksies. YAYA!!")
+                .WithColor(Color.Gold);
+            var button = new ComponentBuilder()
+                .WithButton("Open a ticket", "ticket_open", ButtonStyle.Primary);
+
+            try
+            {
+                await channel.SendMessageAsync(embed: embed.Build(), components: button.Build());
+            }
+            catch (Discord.Net.HttpException)
+            {
+                await RespondAsync($"I couldn't post in {channel.Mention}. Check that I can send messages and embeds there.",
+                    ephemeral: true, allowedMentions: AllowedMentions.None);
+                return;
+            }
+
+            await RespondAsync($"Panel posted in {channel.Mention}.", ephemeral: true, allowedMentions: AllowedMentions.None);
         }
 
         [SlashCommand("add-role", "Add a role whose members can be picked for tickets")]

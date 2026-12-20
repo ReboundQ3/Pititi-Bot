@@ -23,9 +23,9 @@ A Space Station 14 Discord bot starring Pititi, a small enthusiastic VOX with a 
 | `/ticket` | Open a private ticket thread with a GM or Loremaster you pick | Opens a modal; needs setup first |
 | `/ticket-add` | Add someone to the current ticket | GMs and Loremasters in the ticket |
 | `/ticket-close` | Close the current ticket (thread is kept, locked and archived) | Ticket owner or staff roles |
-| `/ticket-admin` | Configure tickets | `channel` / `add-role` / `remove-role` / `settings` · needs *Manage Server* |
+| `/ticket-admin` | Configure tickets | `channel` / `panel` / `add-role` / `remove-role` / `settings` · needs *Manage Server* |
 
-**Ticket setup:** run `/ticket-admin channel` and `/ticket-admin add-role` (once per staff role, e.g. GM and Loremaster). Pititi then sets the channel permissions itself: everyone can see the channel but can't post in it, and players and staff only see the tickets they've been added to. For that the bot needs *Manage Roles*; without it, set the permissions by hand: for @everyone allow *View Channel*, *Read Message History* and *Send Messages in Threads*, deny *Send Messages*, *Create Public Threads* and *Create Private Threads*; for the bot allow *View Channel*, *Send Messages*, *Create Private Threads*, *Manage Threads*, *Send Messages in Threads* and *Embed Links*. Anyone with *Manage Threads* (usually admins) can see every ticket.
+**Ticket setup:** run `/ticket-admin channel`, `/ticket-admin add-role` (once per staff role, e.g. GM and Loremaster) and `/ticket-admin panel` to post the "Open a ticket" button in the ticket channel. Every ticket also gets a "Close ticket" button. Pititi then sets the channel permissions itself: everyone can see the channel but can't post in it, and players and staff only see the tickets they've been added to. For that the bot needs *Manage Roles*; without it, set the permissions by hand: for @everyone allow *View Channel*, *Read Message History* and *Send Messages in Threads*, deny *Send Messages*, *Create Public Threads* and *Create Private Threads*; for the bot allow *View Channel*, *Send Messages*, *Create Private Threads*, *Manage Threads*, *Send Messages in Threads* and *Embed Links*. Anyone with *Manage Threads* (usually admins) can see every ticket.
 
 ## Run it
 
