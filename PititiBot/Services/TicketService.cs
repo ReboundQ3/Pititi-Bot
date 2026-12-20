@@ -143,6 +143,9 @@ public class TicketService
     public static string BuildClosedName(string currentName) =>
         currentName.StartsWith(ClosedPrefix, StringComparison.Ordinal) ? currentName : Cut(ClosedPrefix + currentName);
 
+    public static bool IsStaff(IEnumerable<ulong> userRoleIds, IEnumerable<ulong> ticketRoleIds) =>
+        userRoleIds.Intersect(ticketRoleIds).Any();
+
     public static bool CanClose(ulong userId, ulong ownerId, IEnumerable<ulong> userRoleIds, IEnumerable<ulong> ticketRoleIds) =>
-        userId == ownerId || userRoleIds.Intersect(ticketRoleIds).Any();
+        userId == ownerId || IsStaff(userRoleIds, ticketRoleIds);
 }

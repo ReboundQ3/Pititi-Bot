@@ -161,4 +161,13 @@ public class TicketServiceTests : IDisposable
 
     [Fact]
     public void CanClose_OtherMember_False() => Assert.False(TicketService.CanClose(7, 42, [99], [RoleGm]));
+
+    [Fact]
+    public void IsStaff_HasTicketRole_True() => Assert.True(TicketService.IsStaff([99, RoleLore], [RoleGm, RoleLore]));
+
+    [Fact]
+    public void IsStaff_NoTicketRole_False() => Assert.False(TicketService.IsStaff([99], [RoleGm, RoleLore]));
+
+    [Fact]
+    public void IsStaff_NoTicketRolesConfigured_False() => Assert.False(TicketService.IsStaff([RoleGm], []));
 }

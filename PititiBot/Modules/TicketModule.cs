@@ -14,9 +14,9 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
         _tickets = tickets;
     }
 
-    [SlashCommand("ticket", "Open a ticket to talk with the GMs and Loremasters")]
+    [SlashCommand("ticket", "Open a ticket with a GM or Loremaster")]
     [CommandContextType(InteractionContextType.Guild)]
-    public async Task TicketCommand()
+    public async Task TicketCommand([Summary("staff", "The GM or Loremaster you want to talk to")] IGuildUser staff)
     {
         if (!_tickets.IsConfigured(Context.Guild.Id))
         {
@@ -24,9 +24,15 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
             return;
         }
 
+        if (staff.IsBot || !TicketService.IsStaff(staff.RoleIds, _tickets.GetRoles(Context.Guild.Id)))
+        {
+            await RespondAsync("That person isn't a GM or Loremaster.", ephemeral: true);
+            return;
+        }
+
         var modal = new ModalBuilder()
             .WithTitle("New ticket")
-            .WithCustomId("ticket_modal")
+            .WithCustomId($"ticket_modal:{staff.Id}")
             .AddTextInput("Subject", "subject", TextInputStyle.Short, null, 1, 80, true)
             .AddTextInput("What would you like to do?", "what", TextInputStyle.Paragraph, null, 10, 2000, true)
             .AddTextInput("How do you picture it?", "how", TextInputStyle.Paragraph, null, 0, 1000, false)
@@ -35,8 +41,8 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
         await RespondWithModalAsync(modal);
     }
 
-    [ModalInteraction("ticket_modal")]
-    public async Task HandleTicketModal(TicketModal modal)
+    [ModalInteraction("ticket_modal:*")]
+    public async Task HandleTicketModal(string staffId, TicketModal modal)
     {
         await DeferAsync(ephemeral: true);
 
@@ -49,7 +55,13 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
             return;
         }
 
-        var roleIds = _tickets.GetRoles(guild.Id).Where(id => guild.GetRole(id) != null).ToList();
+        // Fetched over REST when not cached; the bot runs without the GuildMembers intent.
+        if (!ulong.TryParse(staffId, out var staffUserId) ||
+            await ((IGuild)guild).GetUserAsync(staffUserId) is not IGuildUser staff)
+        {
+            await FollowupAsync("The GM or Loremaster you picked isn't on this server anymore.", ephemeral: true);
+            return;
+        }
 
         var embed = new EmbedBuilder()
             .WithTitle(modal.Subject.Trim())
@@ -58,8 +70,7 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
         if (!string.IsNullOrWhiteSpace(modal.How))
             embed.AddField("How do you picture it?", modal.How);
 
-        var mentions = $"{player.Mention} {string.Join(" ", roleIds.Select(id => $"<@&{id}>"))}".TrimEnd();
-        var allowed = new AllowedMentions { UserIds = [player.Id], RoleIds = [.. roleIds] };
+        var allowed = new AllowedMentions { UserIds = [player.Id, staff.Id] };
 
         IThreadChannel thread;
         try
@@ -69,7 +80,9 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
                 ThreadType.PrivateThread,
                 invitable: false);
             _tickets.RegisterTicket(guild.Id, thread.Id, player.Id);
-            await thread.SendMessageAsync(mentions, embed: embed.Build(), allowedMentions: allowed);
+            await thread.AddUserAsync(player);
+            await thread.AddUserAsync(staff);
+            await thread.SendMessageAsync($"{player.Mention} {staff.Mention}", embed: embed.Build(), allowedMentions: allowed);
         }
         catch (Exception ex) when (ex is Discord.Net.HttpException or Microsoft.Data.Sqlite.SqliteException)
         {
@@ -122,6 +135,50 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
         }
     }
 
+    [SlashCommand("ticket-add", "Add someone to this ticket")]
+    [CommandContextType(InteractionContextType.Guild)]
+    public async Task TicketAddCommand([Summary("user", "The person to add")] IGuildUser user)
+    {
+        if (Context.Channel is not IThreadChannel thread || _tickets.GetTicketOwner(thread.Id) is null)
+        {
+            await RespondAsync("This isn't a ticket thread.", ephemeral: true);
+            return;
+        }
+
+        // Only thread members can run commands in a private thread, so the caller is already in this ticket.
+        var caller = (SocketGuildUser)Context.User;
+        if (!TicketService.IsStaff(caller.Roles.Select(r => r.Id), _tickets.GetRoles(Context.Guild.Id)))
+        {
+            await RespondAsync("Only a GM or Loremaster can add people to a ticket.", ephemeral: true);
+            return;
+        }
+
+        if (thread.IsLocked)
+        {
+            await RespondAsync("This ticket is closed.", ephemeral: true);
+            return;
+        }
+
+        if (user.IsBot)
+        {
+            await RespondAsync("Bots can't be added to a ticket.", ephemeral: true);
+            return;
+        }
+
+        try
+        {
+            await thread.AddUserAsync(user);
+        }
+        catch (Discord.Net.HttpException)
+        {
+            await RespondAsync("I couldn't add that person. They may not be able to see the ticket channel.", ephemeral: true);
+            return;
+        }
+
+        await RespondAsync($"{user.Mention} was added by {caller.Mention}.",
+            allowedMentions: new AllowedMentions { UserIds = [user.Id] });
+    }
+
     [Group("ticket-admin", "Configure tickets")]
     [DefaultMemberPermissions(GuildPermission.ManageGuild)]
     [RequireUserPermission(GuildPermission.ManageGuild)]
@@ -139,22 +196,54 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
         public async Task ChannelCommand([ChannelTypes(ChannelType.Text)] ITextChannel channel)
         {
             _tickets.SetChannel(Context.Guild.Id, channel.Id);
-            await RespondAsync($"Tickets will open in {channel.Mention}.", ephemeral: true, allowedMentions: AllowedMentions.None);
-        }
 
-        [SlashCommand("add-role", "Add a role that receives tickets")]
-        public async Task AddRoleCommand(IRole role)
-        {
-            var added = _tickets.AddRole(Context.Guild.Id, role.Id);
-            await RespondAsync(added ? $"{role.Mention} will receive tickets." : $"{role.Mention} already receives tickets.",
+            // Everyone can see the channel but only reach the private threads they were added to.
+            var everyone = new OverwritePermissions(
+                viewChannel: PermValue.Allow,
+                readMessageHistory: PermValue.Allow,
+                sendMessagesInThreads: PermValue.Allow,
+                sendMessages: PermValue.Deny,
+                createPublicThreads: PermValue.Deny,
+                createPrivateThreads: PermValue.Deny);
+            var bot = new OverwritePermissions(
+                viewChannel: PermValue.Allow,
+                sendMessages: PermValue.Allow,
+                sendMessagesInThreads: PermValue.Allow,
+                createPrivateThreads: PermValue.Allow,
+                manageThreads: PermValue.Allow,
+                embedLinks: PermValue.Allow,
+                readMessageHistory: PermValue.Allow);
+
+            try
+            {
+                await channel.AddPermissionOverwriteAsync(Context.Guild.CurrentUser, bot);
+                await channel.AddPermissionOverwriteAsync(Context.Guild.EveryoneRole, everyone);
+            }
+            catch (Discord.Net.HttpException)
+            {
+                await RespondAsync($"Tickets will open in {channel.Mention}, but I couldn't set its permissions. " +
+                    "Give me *Manage Roles* and run this again, or set them by hand (see the README).",
+                    ephemeral: true, allowedMentions: AllowedMentions.None);
+                return;
+            }
+
+            await RespondAsync($"Tickets will open in {channel.Mention}. I've set its permissions so players only see their own tickets.",
                 ephemeral: true, allowedMentions: AllowedMentions.None);
         }
 
-        [SlashCommand("remove-role", "Remove a role from ticket notifications")]
+        [SlashCommand("add-role", "Add a role whose members can be picked for tickets")]
+        public async Task AddRoleCommand(IRole role)
+        {
+            var added = _tickets.AddRole(Context.Guild.Id, role.Id);
+            await RespondAsync(added ? $"Members of {role.Mention} can now be picked for tickets." : $"{role.Mention} is already a ticket role.",
+                ephemeral: true, allowedMentions: AllowedMentions.None);
+        }
+
+        [SlashCommand("remove-role", "Remove a ticket staff role")]
         public async Task RemoveRoleCommand(IRole role)
         {
             var removed = _tickets.RemoveRole(Context.Guild.Id, role.Id);
-            await RespondAsync(removed ? $"{role.Mention} no longer receives tickets." : $"{role.Mention} wasn't a ticket role.",
+            await RespondAsync(removed ? $"{role.Mention} is no longer a ticket role." : $"{role.Mention} wasn't a ticket role.",
                 ephemeral: true, allowedMentions: AllowedMentions.None);
         }
 
