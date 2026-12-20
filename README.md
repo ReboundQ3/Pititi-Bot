@@ -20,6 +20,11 @@ A Space Station 14 Discord bot starring Pititi, a small enthusiastic VOX with a 
 | `/leaderboard` | Server ranking of who stepped on the most boom boxes | Top 25 + your own placing, MEGA BOOMs count per mine |
 | `/server` | SS14 server status + round notifications | `status` / `subscribe` / `unsubscribe` / `config` (admin) |
 | `/report` | File a bug or feature request as a GitHub issue | Opens a modal; repos are server-whitelisted |
+| `/ticket` | Open a private ticket thread with the GMs and Loremasters | Opens a modal; needs setup first |
+| `/ticket-close` | Close the current ticket (thread is kept, locked and archived) | Ticket owner or staff roles |
+| `/ticket-admin` | Configure tickets | `channel` / `add-role` / `remove-role` / `settings` · needs *Manage Server* |
+
+**Ticket setup:** run `/ticket-admin channel` and `/ticket-admin add-role` (once per staff role). In the ticket channel the bot needs *View Channel*, *Create Private Threads*, *Send Messages in Threads*, *Manage Threads* and *Embed Links*. Ticket roles must be mentionable, or the bot needs *Mention @everyone, @here, and All Roles*; without that, role members are not added to the private thread.
 
 ## Run it
 

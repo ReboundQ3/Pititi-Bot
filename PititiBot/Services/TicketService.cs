@@ -1,0 +1,148 @@
+using Microsoft.Data.Sqlite;
+
+namespace PititiBot.Services;
+
+public class TicketService
+{
+    public const int MaxThreadNameLength = 100;
+    private const string ClosedPrefix = "[Closed] ";
+
+    private readonly string _connectionString;
+
+    public TicketService(string? databasePath = null)
+    {
+        if (databasePath == null)
+        {
+            Directory.CreateDirectory("Databases");
+            databasePath = Path.Combine("Databases", "tickets.db");
+        }
+
+        _connectionString = $"Data Source={databasePath}";
+        InitializeDatabase();
+    }
+
+    private void InitializeDatabase()
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = @"
+            CREATE TABLE IF NOT EXISTS TicketConfig (
+                GuildId INTEGER PRIMARY KEY,
+                ChannelId INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS TicketRoles (
+                GuildId INTEGER NOT NULL,
+                RoleId INTEGER NOT NULL,
+                PRIMARY KEY (GuildId, RoleId)
+            );
+            CREATE TABLE IF NOT EXISTS Tickets (
+                ThreadId INTEGER PRIMARY KEY,
+                GuildId INTEGER NOT NULL,
+                PlayerId INTEGER NOT NULL,
+                CreatedAt TEXT NOT NULL
+            )";
+        command.ExecuteNonQuery();
+    }
+
+    private SqliteConnection Open()
+    {
+        var connection = new SqliteConnection(_connectionString);
+        connection.Open();
+        return connection;
+    }
+
+    public void SetChannel(ulong guildId, ulong channelId)
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "INSERT OR REPLACE INTO TicketConfig (GuildId, ChannelId) VALUES ($guildId, $channelId)";
+        command.Parameters.AddWithValue("$guildId", (long)guildId);
+        command.Parameters.AddWithValue("$channelId", (long)channelId);
+        command.ExecuteNonQuery();
+    }
+
+    public ulong? GetChannel(ulong guildId)
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "SELECT ChannelId FROM TicketConfig WHERE GuildId = $guildId";
+        command.Parameters.AddWithValue("$guildId", (long)guildId);
+        return command.ExecuteScalar() is long id ? (ulong)id : null;
+    }
+
+    // Returns false if the role was already configured.
+    public bool AddRole(ulong guildId, ulong roleId)
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "INSERT OR IGNORE INTO TicketRoles (GuildId, RoleId) VALUES ($guildId, $roleId); SELECT changes()";
+        command.Parameters.AddWithValue("$guildId", (long)guildId);
+        command.Parameters.AddWithValue("$roleId", (long)roleId);
+        return Convert.ToInt32(command.ExecuteScalar()) > 0;
+    }
+
+    // Returns false if the role was not configured.
+    public bool RemoveRole(ulong guildId, ulong roleId)
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM TicketRoles WHERE GuildId = $guildId AND RoleId = $roleId";
+        command.Parameters.AddWithValue("$guildId", (long)guildId);
+        command.Parameters.AddWithValue("$roleId", (long)roleId);
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    public IReadOnlyList<ulong> GetRoles(ulong guildId)
+    {
+        var roles = new List<ulong>();
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "SELECT RoleId FROM TicketRoles WHERE GuildId = $guildId ORDER BY rowid";
+        command.Parameters.AddWithValue("$guildId", (long)guildId);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            roles.Add((ulong)reader.GetInt64(0));
+        return roles;
+    }
+
+    public bool IsConfigured(ulong guildId) => GetChannel(guildId) != null && GetRoles(guildId).Count > 0;
+
+    public void RegisterTicket(ulong guildId, ulong threadId, ulong playerId)
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = @"
+            INSERT OR REPLACE INTO Tickets (ThreadId, GuildId, PlayerId, CreatedAt)
+            VALUES ($threadId, $guildId, $playerId, $createdAt)";
+        command.Parameters.AddWithValue("$threadId", (long)threadId);
+        command.Parameters.AddWithValue("$guildId", (long)guildId);
+        command.Parameters.AddWithValue("$playerId", (long)playerId);
+        command.Parameters.AddWithValue("$createdAt", DateTimeOffset.UtcNow.ToString("o"));
+        command.ExecuteNonQuery();
+    }
+
+    public ulong? GetTicketOwner(ulong threadId)
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "SELECT PlayerId FROM Tickets WHERE ThreadId = $threadId";
+        command.Parameters.AddWithValue("$threadId", (long)threadId);
+        return command.ExecuteScalar() is long id ? (ulong)id : null;
+    }
+
+    private static string Cut(string name)
+    {
+        if (name.Length <= MaxThreadNameLength) return name;
+        var end = char.IsHighSurrogate(name[MaxThreadNameLength - 1]) ? MaxThreadNameLength - 1 : MaxThreadNameLength;
+        return name[..end].TrimEnd();
+    }
+
+    public static string BuildThreadName(string playerName, string subject) =>
+        Cut($"{playerName.Trim()} - {subject.Trim()}");
+
+    public static string BuildClosedName(string currentName) =>
+        currentName.StartsWith(ClosedPrefix, StringComparison.Ordinal) ? currentName : Cut(ClosedPrefix + currentName);
+
+    public static bool CanClose(ulong userId, ulong ownerId, IEnumerable<ulong> userRoleIds, IEnumerable<ulong> ticketRoleIds) =>
+        userId == ownerId || userRoleIds.Intersect(ticketRoleIds).Any();
+}

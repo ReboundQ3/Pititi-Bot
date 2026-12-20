@@ -4,5 +4,6 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Project Path="PititiBot.Tests/PititiBot.Tests.csproj" />
   <Project Path="PititiBot/PititiBot.csproj" />
 </Solution>

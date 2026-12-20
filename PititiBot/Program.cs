@@ -83,6 +83,7 @@ var services = new ServiceCollection()
     .AddSingleton(BotConfig.LandmineService)
     .AddSingleton(BotConfig.SS14StatusService)
     .AddSingleton(BotConfig.GitHubService)
+    .AddSingleton(BotConfig.TicketService)
     .BuildServiceProvider();
 
 var _client = services.GetRequiredService<DiscordSocketClient>();
@@ -181,4 +182,5 @@ public static class BotConfig
     public static PititiBot.Services.LandmineService LandmineService { get; set; } = new();
     public static PititiBot.Services.SS14StatusService SS14StatusService { get; set; } = new();
     public static PititiBot.Services.GitHubService GitHubService { get; set; } = null!;
+    public static PititiBot.Services.TicketService TicketService { get; set; } = new();
 }
