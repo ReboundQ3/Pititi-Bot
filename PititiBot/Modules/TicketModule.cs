@@ -189,8 +189,9 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
             });
             _tickets.MarkClosed(thread.Id);
 
-            // Closed tickets become readable history for all staff; locked, so they can't post.
-            await AddAllStaffAsync(Context.Guild, thread, _tickets.GetRoles(Context.Guild.Id));
+            // Staff reach closed tickets through the archive post, so nobody gets pinged now.
+            try { await PostArchiveAsync(Context.Guild, _tickets, thread, ownerId, user); }
+            catch (Discord.Net.HttpException) { } // a missing archive post shouldn't block the close; sync-history retries it
 
             await FollowupAsync($"Ticket closed by {user.Mention}.", allowedMentions: AllowedMentions.None);
             await thread.ModifyAsync(p => p.Archived = true);
@@ -202,13 +203,61 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
         }
     }
 
-    private static async Task AddAllStaffAsync(SocketGuild guild, IThreadChannel thread, IReadOnlyList<ulong> ticketRoles)
+    private static async Task<bool> PostArchiveAsync(SocketGuild guild, TicketService tickets, IThreadChannel thread, ulong playerId, IUser? closedBy)
     {
-        foreach (var member in guild.Users.Where(u => !u.IsBot && TicketService.IsStaff(u.Roles.Select(r => r.Id), ticketRoles)))
+        if (tickets.GetArchiveChannel(guild.Id) is not ulong channelId || guild.GetTextChannel(channelId) is not SocketTextChannel channel)
+            return false;
+
+        var embed = new EmbedBuilder()
+            .WithTitle(thread.Name)
+            .WithDescription($"<#{thread.Id}>")
+            .AddField("Player", $"<@{playerId}>", inline: true)
+            .WithColor(Color.DarkGrey);
+        if (closedBy is not null)
+            embed.AddField("Closed by", closedBy.Mention, inline: true);
+        var button = new ComponentBuilder()
+            .WithButton("View ticket", $"ticket_view:{thread.Id}", ButtonStyle.Secondary);
+
+        await channel.SendMessageAsync(embed: embed.Build(), components: button.Build(), allowedMentions: AllowedMentions.None);
+        tickets.MarkArchived(thread.Id);
+        return true;
+    }
+
+    [ComponentInteraction("ticket_view:*")]
+    public async Task ViewButton(string threadIdText)
+    {
+        var user = (SocketGuildUser)Context.User;
+        if (!TicketService.IsStaff(user.Roles.Select(r => r.Id), _tickets.GetRoles(Context.Guild.Id)))
         {
-            try { await thread.AddUserAsync(member); }
-            catch (Discord.Net.HttpException) { } // one failed add shouldn't block the rest
+            await RespondAsync("Only GMs and Loremasters can open archived tickets.", ephemeral: true);
+            return;
         }
+
+        await DeferAsync(ephemeral: true);
+        if (!ulong.TryParse(threadIdText, out var threadId) ||
+            await Context.Client.Rest.GetChannelAsync(threadId) is not IThreadChannel thread)
+        {
+            await FollowupAsync("This ticket no longer exists.", ephemeral: true);
+            return;
+        }
+
+        try
+        {
+            // Discord won't add members to an archived thread, so reopen it just long enough.
+            var wasArchived = thread.IsArchived;
+            if (wasArchived)
+                await thread.ModifyAsync(p => p.Archived = false);
+            await thread.AddUserAsync(user);
+            if (wasArchived)
+                await thread.ModifyAsync(p => p.Archived = true);
+        }
+        catch (Discord.Net.HttpException)
+        {
+            await FollowupAsync("I couldn't add you. Ask an admin to check my Manage Threads permission in the ticket channel.", ephemeral: true);
+            return;
+        }
+
+        await FollowupAsync($"You can now read <#{threadId}>.", ephemeral: true);
     }
 
     [SlashCommand("ticket-add", "Add someone to this ticket")]
@@ -341,28 +390,42 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
             await RespondAsync($"Panel posted in {channel.Mention}.", ephemeral: true, allowedMentions: AllowedMentions.None);
         }
 
-        [SlashCommand("sync-history", "Give all staff read access to tickets that were already closed")]
+        [SlashCommand("archive-channel", "Set the staff-only channel where closed tickets are listed")]
+        public async Task ArchiveChannelCommand([ChannelTypes(ChannelType.Text)] ITextChannel channel)
+        {
+            _tickets.SetArchiveChannel(Context.Guild.Id, channel.Id);
+            await RespondAsync($"Closed tickets will be listed in {channel.Mention}. Make sure only staff can see it, " +
+                "then run /ticket-admin sync-history to list tickets that were already closed.",
+                ephemeral: true, allowedMentions: AllowedMentions.None);
+        }
+
+        [SlashCommand("sync-history", "List tickets that were closed before the archive channel was set")]
         public async Task SyncHistoryCommand()
         {
-            await DeferAsync(ephemeral: true);
+            if (_tickets.GetArchiveChannel(Context.Guild.Id) is null)
+            {
+                await RespondAsync("Set the archive channel first with /ticket-admin archive-channel.", ephemeral: true);
+                return;
+            }
 
-            var ticketRoles = _tickets.GetRoles(Context.Guild.Id);
-            int synced = 0, failed = 0;
-            foreach (var threadId in _tickets.GetTicketIds(Context.Guild.Id))
+            await DeferAsync(ephemeral: true);
+            int posted = 0, failed = 0;
+            foreach (var threadId in _tickets.GetUnarchivedTicketIds(Context.Guild.Id))
             {
                 // Locked is the source of truth: older closed tickets may have no ClosedAt yet.
-                if (await Context.Client.Rest.GetChannelAsync(threadId) is not IThreadChannel thread || !thread.IsLocked)
+                if (await Context.Client.Rest.GetChannelAsync(threadId) is not IThreadChannel thread || !thread.IsLocked ||
+                    _tickets.GetTicketOwner(threadId) is not ulong ownerId)
                     continue;
 
                 try
                 {
-                    // Discord won't add members to an archived thread, so reopen it briefly.
-                    if (thread.IsArchived)
-                        await thread.ModifyAsync(p => p.Archived = false);
-                    await AddAllStaffAsync(Context.Guild, thread, ticketRoles);
-                    await thread.ModifyAsync(p => p.Archived = true);
+                    if (!await PostArchiveAsync(Context.Guild, _tickets, thread, ownerId, closedBy: null))
+                    {
+                        failed++;
+                        continue;
+                    }
                     _tickets.MarkClosed(threadId);
-                    synced++;
+                    posted++;
                 }
                 catch (Discord.Net.HttpException)
                 {
@@ -370,9 +433,9 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
                 }
             }
 
-            var text = $"Gave staff access to {synced} closed ticket(s).";
+            var text = $"Listed {posted} closed ticket(s) in the archive channel.";
             if (failed > 0)
-                text += $" {failed} failed; check that I have Manage Threads in the ticket channel.";
+                text += $" {failed} failed; check that I can send messages and embeds in the archive channel.";
             await FollowupAsync(text, ephemeral: true);
         }
 
@@ -441,7 +504,10 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
                 .ToList();
             var rolesText = roles.Count > 0 ? string.Join(", ", roles) : "none";
 
-            await RespondAsync($"Channel: {channel}\nRoles: {rolesText}", ephemeral: true, allowedMentions: AllowedMentions.None);
+            var archiveId = _tickets.GetArchiveChannel(Context.Guild.Id);
+            var archive = archiveId.HasValue ? $"<#{archiveId}>" : "not set";
+
+            await RespondAsync($"Channel: {channel}\nArchive: {archive}\nRoles: {rolesText}", ephemeral: true, allowedMentions: AllowedMentions.None);
         }
     }
 }

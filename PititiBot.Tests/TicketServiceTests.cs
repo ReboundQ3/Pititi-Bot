@@ -197,14 +197,28 @@ public class TicketServiceTests : IDisposable
     }
 
     [Fact]
-    public void GetTicketIds_IncludesClosed_ExcludesOtherGuilds()
+    public void GetUnarchivedTicketIds_ExcludesArchivedAndOtherGuilds()
     {
         _svc.RegisterTicket(GuildA, 800, 1);
         _svc.RegisterTicket(GuildA, 801, 2);
+        _svc.RegisterTicket(GuildA, 803, 4);
         _svc.RegisterTicket(GuildB, 802, 3);
         _svc.MarkClosed(801);
+        _svc.MarkArchived(803);
+        _svc.MarkArchived(803);
 
-        Assert.Equal([800UL, 801UL], _svc.GetTicketIds(GuildA));
+        Assert.Equal([800UL, 801UL], _svc.GetUnarchivedTicketIds(GuildA));
+    }
+
+    [Fact]
+    public void ArchiveChannel_SetGetAndOverwrite()
+    {
+        Assert.Null(_svc.GetArchiveChannel(GuildA));
+        _svc.SetArchiveChannel(GuildA, 900);
+        _svc.SetArchiveChannel(GuildA, 901);
+
+        Assert.Equal(901UL, _svc.GetArchiveChannel(GuildA));
+        Assert.Null(_svc.GetArchiveChannel(GuildB));
     }
 
     [Fact]
@@ -234,6 +248,7 @@ public class TicketServiceTests : IDisposable
             Assert.Single(svc.GetOpenTickets(GuildA));
             svc.MarkClosed(700);
             Assert.Empty(svc.GetOpenTickets(GuildA));
+            Assert.Equal([700UL], svc.GetUnarchivedTicketIds(GuildA));
         }
         finally
         {

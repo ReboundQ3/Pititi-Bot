@@ -41,6 +41,13 @@ public class TicketService
                 PlayerId INTEGER NOT NULL,
                 CreatedAt TEXT NOT NULL,
                 ClosedAt TEXT
+            );
+            CREATE TABLE IF NOT EXISTS TicketArchiveConfig (
+                GuildId INTEGER PRIMARY KEY,
+                ChannelId INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS ArchivedTickets (
+                ThreadId INTEGER PRIMARY KEY
             )";
         command.ExecuteNonQuery();
 
@@ -165,12 +172,44 @@ public class TicketService
         return tickets;
     }
 
-    public IReadOnlyList<ulong> GetTicketIds(ulong guildId)
+    public void SetArchiveChannel(ulong guildId, ulong channelId)
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "INSERT OR REPLACE INTO TicketArchiveConfig (GuildId, ChannelId) VALUES ($guildId, $channelId)";
+        command.Parameters.AddWithValue("$guildId", (long)guildId);
+        command.Parameters.AddWithValue("$channelId", (long)channelId);
+        command.ExecuteNonQuery();
+    }
+
+    public ulong? GetArchiveChannel(ulong guildId)
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "SELECT ChannelId FROM TicketArchiveConfig WHERE GuildId = $guildId";
+        command.Parameters.AddWithValue("$guildId", (long)guildId);
+        return command.ExecuteScalar() is long id ? (ulong)id : null;
+    }
+
+    public void MarkArchived(ulong threadId)
+    {
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "INSERT OR IGNORE INTO ArchivedTickets (ThreadId) VALUES ($threadId)";
+        command.Parameters.AddWithValue("$threadId", (long)threadId);
+        command.ExecuteNonQuery();
+    }
+
+    // Every ticket without an archive post yet, open or closed; the caller checks Discord for which are closed.
+    public IReadOnlyList<ulong> GetUnarchivedTicketIds(ulong guildId)
     {
         var ids = new List<ulong>();
         using var connection = Open();
         var command = connection.CreateCommand();
-        command.CommandText = "SELECT ThreadId FROM Tickets WHERE GuildId = $guildId ORDER BY CreatedAt, rowid";
+        command.CommandText = @"
+            SELECT ThreadId FROM Tickets
+            WHERE GuildId = $guildId AND ThreadId NOT IN (SELECT ThreadId FROM ArchivedTickets)
+            ORDER BY CreatedAt, rowid";
         command.Parameters.AddWithValue("$guildId", (long)guildId);
         using var reader = command.ExecuteReader();
         while (reader.Read())
