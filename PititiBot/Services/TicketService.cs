@@ -165,6 +165,19 @@ public class TicketService
         return tickets;
     }
 
+    public IReadOnlyList<ulong> GetTicketIds(ulong guildId)
+    {
+        var ids = new List<ulong>();
+        using var connection = Open();
+        var command = connection.CreateCommand();
+        command.CommandText = "SELECT ThreadId FROM Tickets WHERE GuildId = $guildId ORDER BY CreatedAt, rowid";
+        command.Parameters.AddWithValue("$guildId", (long)guildId);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            ids.Add((ulong)reader.GetInt64(0));
+        return ids;
+    }
+
     private static string Cut(string name)
     {
         if (name.Length <= MaxThreadNameLength) return name;

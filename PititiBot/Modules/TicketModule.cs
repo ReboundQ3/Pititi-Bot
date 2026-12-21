@@ -190,12 +190,7 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
             _tickets.MarkClosed(thread.Id);
 
             // Closed tickets become readable history for all staff; locked, so they can't post.
-            var ticketRoles = _tickets.GetRoles(Context.Guild.Id);
-            foreach (var member in Context.Guild.Users.Where(u => !u.IsBot && TicketService.IsStaff(u.Roles.Select(r => r.Id), ticketRoles)))
-            {
-                try { await thread.AddUserAsync(member); }
-                catch (Discord.Net.HttpException) { } // one failed add shouldn't block the close
-            }
+            await AddAllStaffAsync(Context.Guild, thread, _tickets.GetRoles(Context.Guild.Id));
 
             await FollowupAsync($"Ticket closed by {user.Mention}.", allowedMentions: AllowedMentions.None);
             await thread.ModifyAsync(p => p.Archived = true);
@@ -204,6 +199,15 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
         {
             await FollowupAsync("I couldn't close this ticket. Ask an admin to check my Manage Threads permission.", ephemeral: true);
             return;
+        }
+    }
+
+    private static async Task AddAllStaffAsync(SocketGuild guild, IThreadChannel thread, IReadOnlyList<ulong> ticketRoles)
+    {
+        foreach (var member in guild.Users.Where(u => !u.IsBot && TicketService.IsStaff(u.Roles.Select(r => r.Id), ticketRoles)))
+        {
+            try { await thread.AddUserAsync(member); }
+            catch (Discord.Net.HttpException) { } // one failed add shouldn't block the rest
         }
     }
 
@@ -335,6 +339,41 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
             }
 
             await RespondAsync($"Panel posted in {channel.Mention}.", ephemeral: true, allowedMentions: AllowedMentions.None);
+        }
+
+        [SlashCommand("sync-history", "Give all staff read access to tickets that were already closed")]
+        public async Task SyncHistoryCommand()
+        {
+            await DeferAsync(ephemeral: true);
+
+            var ticketRoles = _tickets.GetRoles(Context.Guild.Id);
+            int synced = 0, failed = 0;
+            foreach (var threadId in _tickets.GetTicketIds(Context.Guild.Id))
+            {
+                // Locked is the source of truth: older closed tickets may have no ClosedAt yet.
+                if (await Context.Client.Rest.GetChannelAsync(threadId) is not IThreadChannel thread || !thread.IsLocked)
+                    continue;
+
+                try
+                {
+                    // Discord won't add members to an archived thread, so reopen it briefly.
+                    if (thread.IsArchived)
+                        await thread.ModifyAsync(p => p.Archived = false);
+                    await AddAllStaffAsync(Context.Guild, thread, ticketRoles);
+                    await thread.ModifyAsync(p => p.Archived = true);
+                    _tickets.MarkClosed(threadId);
+                    synced++;
+                }
+                catch (Discord.Net.HttpException)
+                {
+                    failed++;
+                }
+            }
+
+            var text = $"Gave staff access to {synced} closed ticket(s).";
+            if (failed > 0)
+                text += $" {failed} failed; check that I have Manage Threads in the ticket channel.";
+            await FollowupAsync(text, ephemeral: true);
         }
 
         [SlashCommand("open", "List the tickets that are still open")]

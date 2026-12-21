@@ -197,6 +197,17 @@ public class TicketServiceTests : IDisposable
     }
 
     [Fact]
+    public void GetTicketIds_IncludesClosed_ExcludesOtherGuilds()
+    {
+        _svc.RegisterTicket(GuildA, 800, 1);
+        _svc.RegisterTicket(GuildA, 801, 2);
+        _svc.RegisterTicket(GuildB, 802, 3);
+        _svc.MarkClosed(801);
+
+        Assert.Equal([800UL, 801UL], _svc.GetTicketIds(GuildA));
+    }
+
+    [Fact]
     public void MarkClosed_UnknownThread_DoesNothing()
     {
         _svc.MarkClosed(999);
