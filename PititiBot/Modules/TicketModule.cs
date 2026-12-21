@@ -188,6 +188,15 @@ public class TicketModule : InteractionModuleBase<SocketInteractionContext>
                 p.Locked = true;
             });
             _tickets.MarkClosed(thread.Id);
+
+            // Closed tickets become readable history for all staff; locked, so they can't post.
+            var ticketRoles = _tickets.GetRoles(Context.Guild.Id);
+            foreach (var member in Context.Guild.Users.Where(u => !u.IsBot && TicketService.IsStaff(u.Roles.Select(r => r.Id), ticketRoles)))
+            {
+                try { await thread.AddUserAsync(member); }
+                catch (Discord.Net.HttpException) { } // one failed add shouldn't block the close
+            }
+
             await FollowupAsync($"Ticket closed by {user.Mention}.", allowedMentions: AllowedMentions.None);
             await thread.ModifyAsync(p => p.Archived = true);
         }
